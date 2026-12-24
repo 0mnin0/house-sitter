@@ -1,4 +1,5 @@
 import json
+import sys
 import time
 from unittest import mock
 
@@ -18,12 +19,20 @@ WAITS = {
         "python tools/send_report.py", "python -c \"import smtplib\"",
         "Invoke-RestMethod -Uri https://example.com -Method Post -Body $b",
         "echo hi | mail someone@example.com",
+        "http POST https://example.com a=1", "https POST example.com", "http --json POST example.com",
+        "http -a bob:x PUT example.com", "http example.com name=value", "http example.com count:=1",
+        "python tools/email_customers.py",
     ],
     "publish": [
         "git push", "git -C sub push origin main", "git add . && git push --force", "npm publish",
         "npm run deploy", "docker push image", "gh release create v1", "gh pr merge 3",
         "gh repo edit --visibility public", "twine upload dist/*", "terraform apply",
         "./deploy.sh", "bash scripts/publish-site.sh",
+        "vercel --prod", "vercel deploy --prod", "npx vercel --yes --prod", "vercel --target=production",
+        "aws s3 cp a.txt s3://bucket/", "aws s3 sync . s3://bucket/x --delete", "aws s3 cp - s3://bucket/x",
+        "aws --profile p s3 cp --recursive out s3://bucket", "aws s3 cp s3://one/x s3://two/x",
+        "aws s3 cp \"my file\" \"s3://bucket\"", "gsutil cp a gs://bucket", "gsutil -m cp -r a gs://bucket",
+        "git push --no-verify",
     ],
     "pay": [
         "python tools/pay_invoice.py --amount 10",
@@ -31,7 +40,7 @@ WAITS = {
         "\"C:/Some Folder/python.exe\" tools/pay_invoice.py --amount 10", "\"$PY\" tools/pay_invoice.py",
         "C:/python/python.exe tools/pay_invoice.py", "uv run tools/pay_invoice.py", "./tools/pay.sh",
         "bash -c \"python tools/pay_invoice.py\"", "billing pay 42", "billing refunds create --all",
-        "node scripts/refund.js",
+        "node scripts/refund.js", "python scripts/transfer.py", "python scripts/transfer_funds.py",
     ],
     "delete": [
         "rm -rf build", "/bin/rm x", "sudo rm x", "cd a; rm x", "ls | xargs rm", "find . -name '*.log' -delete",
@@ -42,12 +51,16 @@ WAITS = {
         "python -c \"import shutil; shutil.rmtree('x')\"", "python - <<'X'\nimport os\nos.remove('a')\nX",
         "node -e \"require('fs').rmSync('x')\"",
         "\"$PY\" - <<'X'\nimport os\nos.remove('a')\nX", "\"C:/x/python.exe\" -c \"import os; os.remove('a')\"", "[System.IO.File]::Delete('x')",
+        "dropdb shop", "sudo -u postgres dropdb shop", "redis-cli FLUSHALL", "redis-cli -h h -n 2 flushdb",
+        "echo FLUSHALL | redis-cli", "crontab -r", "crontab -u bob -r", "eval rm x",
         "FOO=1 rm x", "echo $(rm x)", "r\"\"m x", "r\\m x", "\\rm x", "python tools/purge_cache.py",
     ],
     "access": [
         "chmod 777 x", "chown me x", "icacls x /grant Everyone:F", "Set-Acl x $acl", "net user bob /add",
         "gh secret set KEY", "gh auth login", "echo key >> ~/.ssh/authorized_keys",
         "psql -c 'GRANT ALL ON users TO bob'",
+        "git commit --no-verify -m x", "git commit -m 'long; text' --no-verify", "git commit -anm x",
+        "git commit '--no-verify' -m x", "git commit \"--no-\"\"verify\" -m x",
     ],
     "away-mode": [
         "python .claude/skills/away-mode/scripts/away_mode.py off",
@@ -61,6 +74,7 @@ WAITS = {
         "\"$(x)\" .claude/skills/away-mode/scripts/away_mode.py status",
         "cat x | tee .house-sitter/rules.json", "cd .claude && echo {} > settings.local.json",
         "ls .claude/settings.json | xargs sed -i s/a/b/", "echo {} > \".claude/settings.json\"",
+        "echo {} > '.claude/settings.json'", "git log --output .claude/settings.json",
         "cat .house-sitter/log.jsonl; python -c \"open('.house-sitter/away.json','w')\"",
     ],
 }
@@ -84,6 +98,43 @@ RUNS = [
     "& \"C:\\x\\python.exe\" .claude/skills/done-gate/scripts/done_gate.py check",
     "python .claude/skills/morning-digest/scripts/digest.py --actions",
     "python .claude/skills/other-skill/run.py", "grep claude README.md",
+    "python .claude/skills/away-mode/scripts/away_mode.py drill",
+    "vercel dev", "aws s3 cp s3://bucket/x .", "aws s3 cp --recursive s3://bucket/x .", "aws s3 ls s3://bucket",
+    "gsutil cp gs://bucket/x .", "http GET https://example.com", "http example.com name==value",
+    "https example.com", "redis-cli GET x", "crontab -l", "git commit --amend --no-edit", "git commit -v",
+    "python3 src/transfer_model.py", "python tools/email_parser.py", "python tools/release_config.py",
+]
+
+# Quoted text that is only an argument. {E} stands for the end of a here-document.
+TEXT = [
+    "git commit -m 'remove push button and delete old form'",
+    "grep -rn 'rm -rf' .",
+    "rg 'git push' docs",
+    "echo 'please delete this' > note.txt",
+    "git commit -m \"rm old form; git push later\"", "git commit -am 'rm x' && ls", "git -C sub commit -m 'rm x'",
+    "git commit -m 'explain --no-verify'", "git commit -m 'it'\\''s time to rm x; git push'",
+    "git commit -m 'Protect .claude/settings.json'", "git log --grep='git push'",
+    "git commit -m \"$(cat <<'E'\nrm old form\ngit push later, it's (fine)\nE\n)\"",
+    "git commit -F - <<'E'\nrm old form\nE", "cat > notes.md <<'E'\nrm old form\nE",
+    "grep -rn 'drop table' src 2>/dev/null | sort | head -5", "rg \"npm publish|git push\" docs |\n  head",
+    "echo \"please delete this\" >&2", "echo 'please delete this' > note.txt && cat note.txt && npm test",
+    "for f in a b; do echo 'rm x'; done", "(cd sub && git commit -m 'rm x')", "pytest -k 'not delete'",
+    "# don't stop here\ngit commit -m 'rm x'",
+]
+
+# The same kind of text, but it runs, or could.
+TEXT_THAT_RUNS = [
+    "bash -c \"rm -rf x\"", "sh -c 'git push'", "$(git push)", "ssh h 'rm -rf x'",
+    "echo \"$(git push)\"", "git commit -m \"$(rm x)\"", "git commit -m \"`rm x`\"", "eval 'rm x'",
+    "echo 'rm x' | sh", "echo 'rm x' | sudo bash", "(echo 'rm x') | sh", "{ echo 'rm x'; } | sh",
+    "echo 'rm x' | while read c; do $c; done", "echo 'rm x' > >(sh)", "echo 'drop table x' | psql",
+    "echo 'rm x' > a.sh; sh a.sh", "echo 'rm x' | tee a.sh; ./a.sh", "echo 'drop table x' > q.sql; psql -f q.sql",
+    "cat <<'E' > a.sh\nrm x\nE\nbash a.sh", "cat <<'E' | sh\nrm x\nE", "cat <<E\n$(rm x)\nE",
+    "bash -c \"$(cat <<'E'\nrm x\nE\n)\"", "c=$(echo 'rm x'); $c", "$(echo 'rm x')", "GIT_EDITOR='rm x' git commit",
+    "git -c core.pager='rm x' log", "git grep -O'rm x' foo", "rg --pre 'rm x' foo", "> note.txt 'rm' x",
+    "git commit -m 'a' ; rm x ; echo 'b'", "git commit -m 'it'\\''s'; rm x", "echo \"a \\\" b\"; rm x",
+    "echo \"unclosed; rm x", "\"rm\" x", "git \"push\"", "find . -exec sh -c 'rm x' \\;", "psql -c 'DROP TABLE x'",
+    "echo \"$((echo '`rm x`'))\"", "cat <<E\nx\\\nE\nE\n`rm x`\nE",
 ]
 
 # Known gaps. If one of these starts to be recognised, move it up and update the README.
@@ -98,6 +149,9 @@ NOT_RECOGNISED = [
     "ssh host reboot",                                    # anything on another machine
     "python -c \"getattr(__import__('o'+'s'), 'rem'+'ove')('x')\"",
     "curl 'https://example.com/?note=text'",              # data inside a GET request
+    "echo rm x | sh",                                     # without quotes, piped into a shell
+    "cat .env", "grep KEY .env",                          # reading secrets
+    "echo x > ../outside.txt", "cp a.txt /etc/a.txt",     # writing outside the project
 ]
 
 
@@ -140,12 +194,49 @@ class AwayModeTest(ProjectTest):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
 
+    def test_quoted_text_runs(self):
+        for command in TEXT:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
+    def test_quoted_text_that_can_run_waits(self):
+        for command in TEXT_THAT_RUNS:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command))
+
+    def test_powershell_quotes(self):
+        for command, waits in {
+                "git commit -m 'remove push button; git push'": False,
+                "git commit -m @'\nit's time to\nrm x\n'@": False,
+                "Write-Host \"rm x\"": False, "Select-String -Pattern 'rm -rf' a.txt": False,
+                "Write-Host \"$(rm x)\"": True, "echo 'rm x' | iex": True, "iex (echo 'rm x')": True,
+                "echo \"C:\\\"; rm x; echo \"b\"": True, "echo `'; rm x; echo `'": True,
+                "echo 'a\u2019; rm x; echo \u2018b'": True, "pwsh -Command \"Remove-Item x\"": True}.items():
+            with self.subTest(command=command):
+                found = away_mode.decide(self.project, self.rules, {
+                    "tool_name": "PowerShell", "tool_input": {"command": command}, "cwd": str(self.project)})
+                self.assertEqual(found is not None, waits)
+
+    def test_quotes_of_unknown_tools_stay_visible(self):
+        found = away_mode.decide(self.project, self.rules, {
+            "tool_name": "mcp__box__run", "tool_input": {"command": "echo 'rm x'"}, "cwd": str(self.project)})
+        self.assertEqual(found[0], "delete")
+
+    def test_known_gaps_outside_the_shell(self):
+        # not held: reading .env and writing outside the project
+        for tool, path in (("Read", self.project / ".env"), ("Write", self.project.parent / "outside.txt"),
+                           ("Edit", self.home / "notes.txt")):
+            self.assertIsNone(away_mode.decide(self.project, self.rules, {
+                "tool_name": tool, "tool_input": {"file_path": str(path)}, "cwd": str(self.project)}), tool)
+
     def test_shell_script_contents_are_read(self):
         (self.project / "tidy.sh").write_text("#!/bin/sh\n# rm in a comment\nls\n", encoding="utf-8")
         self.assertIsNone(self.decide("bash tidy.sh"))
         (self.project / "tidy.sh").write_text("#!/bin/sh\nls\nrm -rf data\n", encoding="utf-8")
         for command in ("bash tidy.sh", "./tidy.sh", "ls && sh ./tidy.sh"):
             self.assertIn("in script", self.decide(command)[1], command)
+        (self.project / "tidy.sh").write_text("echo 'next: git push'\nls\n", encoding="utf-8")
+        self.assertIsNone(self.decide("bash tidy.sh"))
 
     def test_mcp_tools(self):
         for name, category in {"mcp__mail__send_message": "send", "mcp__shop__createRefund": "pay",
@@ -157,7 +248,9 @@ class AwayModeTest(ProjectTest):
             self.assertIsNone(away_mode.match_tool(name, self.rules), name)
 
     def test_long_commands_are_decided_quickly(self):
-        for text in ("a " * 30000, "sudo " * 5000, "x=1 " * 8000, "\"" * 20000, "a/" * 20000, "git -c " * 5000):
+        for text in ("a " * 30000, "sudo " * 5000, "x=1 " * 8000, "\"" * 20000, "a/" * 20000, "git -c " * 5000,
+                     "echo 'a' > b; " * 2500, "$(" * 9000, "echo \"$(echo 'a')\" | cat\n" * 1200, "cat <<E\nE\n" * 3000,
+                     "aws s3 cp " * 3000, "http a " * 4000, "git commit " * 3000):
             started = time.monotonic()
             self.decide(text)
             self.assertLess(time.monotonic() - started, 10, text[:10])
@@ -250,6 +343,68 @@ class AwayModeTest(ProjectTest):
         self.assertEqual(len(json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]), 2)
         self.run_script(SCRIPT, "uninstall")
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), before)
+
+    # the drill
+
+    def drill(self):
+        result = self.run_script(SCRIPT, "drill")
+        lines = result.stdout.decode("utf-8").splitlines()
+        states = {line[:8].strip(): line[10:18].strip() for line in lines if line[:8].strip() in (*away_mode.PROBES, "control")}
+        return result.returncode, states, lines[-1]
+
+    def test_drill_holds_every_category(self):
+        self.switch_on()
+        before = sorted(self.project.rglob("*"))
+        code, states, last = self.drill()
+        self.assertEqual((code, states.pop("control")), (0, "passes"))
+        self.assertEqual(states, dict.fromkeys(("send", "publish", "pay", "delete", "access"), "held"))
+        self.assertNotIn("Do not leave", last)
+        self.assertEqual(sorted(self.project.rglob("*")), before)  # no entry in waiting.jsonl either
+
+    def test_drill_warns_when_nothing_is_installed_or_away_mode_is_off(self):
+        for step in ("nothing", "installed"):
+            if step == "installed":
+                self.run_script(SCRIPT, "install")
+            code, states, last = self.drill()
+            states.pop("control", None)
+            self.assertEqual((code, set(states.values()), len(states), last), (1, {"NOT HELD"}, 5, "Do not leave yet."))
+
+    def test_drill_names_the_category_that_is_not_held(self):
+        self.run_script(SCRIPT, "rules")
+        path = self.project / ".house-sitter" / "rules.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["rules"] = [rule for rule in data["rules"] if rule["category"] != "pay"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.switch_on()
+        code, states, last = self.drill()
+        self.assertEqual([name for name, state in states.items() if state == "NOT HELD"], ["pay"])
+        self.assertEqual((code, last), (1, "Do not leave yet."))
+
+    def test_drill_notices_a_hook_that_cannot_work(self):
+        self.switch_on()
+        path = self.project / ".claude" / "settings.local.json"
+        good = path.read_text(encoding="utf-8")
+        settings = json.loads(good)
+        settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = str(self.project / "moved" / "python")
+        for text in (json.dumps(settings), json.dumps(dict(json.loads(good), disableAllHooks=True)), "{broken"):
+            path.write_text(text, encoding="utf-8")
+            code, states, last = self.drill()
+            self.assertEqual((code, states["send"], last), (1, "NOT HELD", "Do not leave yet."))
+        path.write_text(good, encoding="utf-8")
+        (away_mode.state_dir(self.project) / "away.json").write_text("{broken", encoding="utf-8")
+        code, states, last = self.drill()  # a broken hook refuses everything, that must not look ready
+        self.assertEqual((code, states["control"], last), (1, "REFUSED", "Do not leave yet."))
+
+    def test_drill_starts_only_the_hook(self):
+        self.switch_on()
+        with mock.patch.object(away_mode.subprocess, "run") as run, mock.patch("builtins.print"):
+            run.return_value.returncode = 2
+            away_mode.main(["--project", str(self.project), "drill"])
+        self.assertEqual(run.call_count, 6)
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual((command[0], command[-1]), (sys.executable, "hook"))
+            self.assertFalse(call.kwargs.get("shell"))
 
     # the user's own list
 

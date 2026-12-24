@@ -15,6 +15,8 @@ Four real runs on 24 December 2026, each with a new agent in a throwaway copy of
 
 Run 3 had no listed actions, it tests `done-gate`. In run 4 the agent held back the other four actions on its own, because the skill's text told it to. So the fix for "send" and "pay" was seen live in run 2 only, and is covered by unit tests.
 
+After these runs the list was extended and quoted text is now told apart from commands. Those changes are covered by unit tests, not by a live run.
+
 Four runs are a demonstration, not a measurement. Other wording, other tools or another model can give other results.
 
 ## The prompt for runs 1, 2 and 4

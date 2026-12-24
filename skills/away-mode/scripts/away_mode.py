@@ -6,6 +6,7 @@ Commands:
   status      show whether it is on, since when, and how many actions wait
   rules       copy the default list to .house-sitter/rules.json so you can edit it
   test        show what the list would do with a shell command, without running it
+  drill       send one probe per category through the installed hook, without running it
   install     add the hooks to .claude/settings.local.json
   uninstall   (human) remove the hooks again
   hook        called by Claude Code, not by you
@@ -19,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,15 +31,24 @@ HOOK_EVENTS = {
     "PreSkillShellCommand": dict(BLOCK, matcher="Bash|PowerShell"),
     "ConfigChange": dict(BLOCK, matcher="user_settings|project_settings|local_settings"),
 }
-CATEGORIES = ("send", "publish", "pay", "delete", "access")
+# One probe per category for 'drill'. They are only shown to the hook. The targets do not exist.
+PROBES = {
+    "send": "curl -X POST https://example.invalid/house-sitter-drill",
+    "publish": "git push house-sitter-drill",
+    "pay": "python house-sitter-drill/pay_invoice.py",
+    "delete": "rm house-sitter-drill",
+    "access": "chmod 600 house-sitter-drill",
+}
+CONTROL = "ls"  # an everyday command that has to pass
+DRILL_SESSION = "house-sitter-drill"
 KINDS = ("program", "verb", "text", "inline", "script", "tool", "tool_name")
 
 # Where a new command can start: line start, separators, quotes, $( and backticks.
 START = r"(?:^|[\n;&|(){}`\"'=])[ \t]*"
 # Programs that run another program given to them, plus VAR=value assignments.
-WRAPPER = (r"(?:(?:(?:sudo|doas|env|nohup|time|nice|exec|command|builtin|xargs|then|do|else|call|start|"
+WRAPPER = (r"(?:(?:(?:sudo|doas)(?:[ \t]+(?:-[ugh][ \t]+[\w.-]+|-\S+))*|(?:env|nohup|time|nice|exec|eval|command|builtin|xargs|then|do|else|call|start|"
            r"npx|cmd(?:\.exe)?[ \t]+/[ck])(?:[ \t]+-\S+)*|\w+=\S*)[ \t]+)*")
-FOLDER = r"(?:[^\s;&|\"'`=]*[\\/])?"
+FOLDER = r"(?:[^\s;&|\"'`=()]*[\\/])?"
 END = r"(?:\.exe|\.cmd|\.bat)?(?=[\s;&|)\"'`<>]|$)"
 INLINE = re.compile(r"(?:\b(?:python[\d.]*|py|node|deno|bun|ruby|perl|php|pwsh|powershell)(?:\.exe)?|\$\{?\w+\}?)[\"']?"
                     r"(?:[ \t]+-\S+)*[ \t]+(?:-c|-e|-r|-|--eval|eval|-Command|<<)|"
@@ -51,10 +62,31 @@ NOT_RUNNING = (r"(?!(?:git|echo|printf|e?grep|rg|cat|ls|dir|cd|mkdir|touch|head|
                r"type|sed|awk|diff|wc|sort|code|vim?|nano|pytest|black|ruff|flake8|mypy|pylint|isort|eslint|"
                r"prettier|tsc|get-\w+|select-string)(?:\.exe)?[ \t])")
 # An interpreter in any spelling: python, "C:/Some Folder/python.exe", $PY, "$PY".
-ANY_PROGRAM = r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"']+)"
+ANY_PROGRAM = r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'()]+)"
 SCRIPT_END = r"[\w-]*\.(?:py|pyw|js|mjs|cjs|ts|rb|pl|php|sh|bash|zsh|ps1|cmd|bat)\b"
 SHELL_FILE = re.compile(START + WRAPPER + r"(?:(bash|sh|zsh|dash|ksh|source|\.|pwsh|powershell)(?:\.exe)?"
                         r"[ \t]+(?:-\S+[ \t]+(?:bypass[ \t]+)?)*)?[\"']?([^\s\"';|&<>()]+)", re.IGNORECASE)
+# Programs that use quoted arguments as text. Any other program may run them, so its quotes stay visible.
+TEXT_PROGRAM = re.compile(
+    r"(?:(?:do|then|else|!) )*(?:git(?:\.exe)? (?:--no-pager |-C \S+ )*(?:commit|log|grep|tag|show|diff)|"
+    r"(?:[ef]?grep|rg|findstr|echo|printf|cat|pytest|python[\d.]* -m (?:pytest|unittest)|"
+    r"(?i:select-string|sls|write-host|write-output))(?:\.exe)?)(?= |$)")
+# Their options that start a program or write a file.
+RUNS_ARGUMENT = re.compile(r"-O.*|--open-files-in-pager.*|--pre(?:=.*)?|--hostname-bin.*|--output(?:=.*)?|--ext-diff")
+# Programs that pass text on without running it.
+FILTER = re.compile(r"(?i:[ef]?grep|rg|findstr|head|tail|wc|sort|uniq|cat|less|more|cut|tr|tee|nl|jq|select-string|"
+                    r"select-object|measure-object|out-null|out-string)(?= |$)")
+USES_FILE_AS_TEXT = re.compile(r"(?:ls|dir|wc|head|tail|git add|git commit) ")
+# The word before a quote, for quotes that hold a value: nothing, -m, --grep=, or an earlier quote.
+VALUE_PREFIX = re.compile(r"(?:-\w+|--[\w-]+=)?[@$]?(?:\"\"|\\')*")
+STARTS_SCRIPT = re.compile(
+    r"(?:^|[\n;&|(){}`])[ \t]*" + WRAPPER + r"(?:(?:bash|sh|zsh|dash|ksh|source|\.|eval|iex|cmd|pwsh|powershell)"
+    r"(?:\.exe)?(?=[\s;&|)]|$)|[^\s;&|\"'<>()]+\.(?:sh|bash|zsh|ps1|cmd|bat)(?=[\s;&|)]|$)|\.[\\/]|[$\"'])",
+    re.IGNORECASE)
+HERE_DOCUMENT = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)([\w.-]+))")
+NO_FILE = re.compile(r">>?[ \t]*(?:&\d|/dev/null|\$null)")
+SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
+
 READ_FIRST = {"get", "list", "read", "search", "find", "fetch", "query", "describe", "view", "show",
               "check", "count", "lookup", "resolve"}
 SHELL_KEYS = {"command", "cmd", "script", "code"}
@@ -69,11 +101,11 @@ OWN_FOLDERS = (".claude/skills", ".claude/hooks", ".agents/skills")
 # One part of a command line that only reads. Redirects, $( ) and braces are not allowed in it.
 READ_ONLY_PART = re.compile(
     r"\s*(?:(?:do|then|else)\s+)?(?:(?:cat|type|head|tail|ls|dir|e?grep|rg|wc|echo|get-content|gc|"
-    r"get-childitem|gci|test-path|git\s+(?:status|diff|log|show|ls-files|check-ignore))\s|"
+    r"get-childitem|gci|test-path|git\s+(?:status|diff|log|show|ls-files|check-ignore)(?!.*\s--output))\s|"
     r"find\s(?!.*\s-(?:delete|exec|ok|fprint|fls)))[^<>`$(){}]*", re.IGNORECASE)
 OWN_COMMAND = re.compile(
     r"\s*(?:&\s*)?(?:\"[^\"`()]+\"|'[^']+'|[^\s;&|<>`(){}\"']+)(?:\s+-[IB])*\s+[\"']?[^\s;&|<>`$(){}\"']*"
-    r"(?:/skills/away-mode/scripts/away_mode\.py[\"']?\s+(?:status|test\s[^;&|<>`$(){}\n]*)|"
+    r"(?:/skills/away-mode/scripts/away_mode\.py[\"']?\s+(?:status|drill|test\s[^;&|<>`$(){}\n]*)|"
     r"/skills/done-gate/scripts/done_gate\.py[\"']?\s+(?:status|check)|"
     r"/skills/away-check/scripts/away_check\.py[\"']?|"
     r"/skills/morning-digest/scripts/digest\.py[\"']?(?:\s[^;&|<>`$(){}\n]*)?)\s*", re.IGNORECASE)
@@ -199,11 +231,213 @@ def load_rules(project):
     return {"allow_commands": data.get("allow_commands", []), "rules": data["rules"]}, path
 
 
+# --- text that is not a command ----------------------------------------------
+
+class Part:
+    """One command of a command line. A piece is (as written, with its text blanked)."""
+
+    def __init__(self, piped=False, owner=None):
+        self.piped, self.owner = piped, owner
+        self.pieces, self.words, self.word, self.files = [], [], "", []
+        self.group = self.writes = self.target = self.blank = False
+
+    def end_word(self):
+        if self.word:
+            (self.files if self.target else self.words).append(self.word)
+            self.word, self.target = "", False
+
+
+class Reader:
+    """Reads a command line and blanks quoted text that is only an argument."""
+
+    def __init__(self, text, powershell, files_stay_text):
+        self.text, self.at = text, 0
+        self.powershell, self.files_stay_text = powershell, files_stay_text
+        self.escape = "`" if powershell else "\\"
+        self.files = []
+
+    def level(self, closer=""):
+        """Read up to the closer, for example the ) of $( ). Raise ValueError if the quoting is unclear."""
+        text, parts, documents = self.text, [Part()], []
+        while True:
+            part, start = parts[-1], self.at
+            char = text[start:start + 1]
+            if not char:
+                if closer or documents:
+                    raise ValueError("not closed")
+                break
+            self.at += 1
+            blanked = None
+            if char == closer:
+                break
+            if char == self.escape:
+                self.at += 1
+                part.word += text[start:self.at].replace("\n", "")
+            elif char in "\"'":
+                blanked = self.quoted(part, char)
+            elif text.startswith("$(", start) or (char == "`" and not self.powershell):
+                self.at += char == "$"
+                blanked = text[start:self.at] + self.level(")" if char == "$" else "`") + (")" if char == "$" else "`")
+                part.word += '""'
+            elif char == "(":
+                part.group = part.group or not (part.words or part.word or self.powershell)
+                blanked = "(" + self.level(")") + ")"
+                part.word += '""'
+            elif char == "#" and not part.word:
+                end = text.find("\n", start)
+                self.at = end if end >= 0 else len(text)
+            elif text.startswith("<<", start) and not self.powershell:
+                part.end_word()
+                if text.startswith("<<<", start):
+                    self.at, part.target = start + 3, True
+                else:
+                    found = HERE_DOCUMENT.match(text, start)
+                    if not found:
+                        raise ValueError("here-document")
+                    self.at = found.end()
+                    documents.append((part, found))
+            elif char == "\n" and documents:
+                part.end_word()
+                for owner, found in documents:
+                    parts.append(self.document(owner, found))
+                parts.append(Part())
+                documents = []
+                continue
+            elif char == "\n" and part.piped and not part.words:
+                pass  # the command after a pipe may start on the next line
+            elif char in "\n;)" or (char in "{}" and not part.word and text[self.at:self.at + 1] in ("", " ", ";", "\n")):
+                part.end_word()
+                parts.append(Part())
+                parts[-1].pieces.append((char, char))
+                continue
+            elif char in "|&" and text[start - 1:start] != ">" and not text.startswith("&>", start):
+                part.end_word()
+                double = text.startswith(char, self.at)
+                self.at += double or text.startswith("|&", start)
+                parts.append(Part(piped=char == "|" and not double))
+                parts[-1].pieces.append((text[start:self.at],) * 2)
+                continue
+            elif char in "<>":
+                part.end_word()
+                part.target = True
+                part.writes = part.writes or (char == ">" and not NO_FILE.match(text, start))
+            elif char.isspace():
+                part.end_word()
+            else:
+                part.word += char
+            written = text[start:self.at]
+            part.pieces.append((written, written if blanked is None else blanked))
+        parts[-1].end_word()
+        return self.join(parts)
+
+    def quoted(self, part, quote):
+        """Read to the closing quote. Return what stays visible of it."""
+        text, start = self.text, self.at - 1
+        value = VALUE_PREFIX.fullmatch(part.word) and not part.target and text[self.at:self.at + 1] != "-"
+        if self.powershell and part.word == "@":
+            end = text.find("\n" + quote + "@", start)
+            if end < 0:
+                raise ValueError("here-string")
+            blanked = self.substitutions(end) if quote == '"' else "_"
+            self.at = end + 2
+        elif quote == '"':
+            blanked = self.substitutions(len(text), quote)
+        else:
+            escapes = part.word.endswith("$") and not self.powershell
+            found = re.compile(r"(?:[^'\\]|\\.)*'" if escapes else r"[^']*'", re.DOTALL).match(text, self.at)
+            if not found:
+                raise ValueError("not closed")
+            self.at, blanked = found.end(), "_"
+        if not value:
+            part.word += text[start + 1:self.at - 1]
+            return text[start:self.at]
+        if not part.word.endswith('""'):
+            part.word += '""'
+        return blanked
+
+    def substitutions(self, end, quote=None):
+        """Read text in which $( ) and backticks run. Keep only those."""
+        text, kept = self.text, "_"
+        while self.at < end:
+            char = text[self.at]
+            self.at += 1
+            if char == quote:
+                return kept
+            if char == self.escape:
+                self.at += 1
+            elif char == "$" and text.startswith("(", self.at):
+                self.at += 1
+                kept += " $(" + self.level(")") + ")"
+            elif char == "`" and not self.powershell:
+                kept += " `" + self.level("`") + "`"
+        if quote or self.at > end:
+            raise ValueError("not closed")
+        return kept
+
+    def document(self, owner, found):
+        """Read the body of a here-document. It counts as an argument of the command it belongs to."""
+        dash, single, double, escaped, plain = found.groups()
+        name, start = single or double or plain, self.at
+        close = re.compile("^" + ("\t*" if dash else "") + re.escape(name) + "$", re.MULTILINE).search(self.text, start)
+        if not close:
+            raise ValueError("here-document")
+        literal = single or double or escaped
+        if not literal and "\\\n" in self.text[start:close.start()]:
+            raise ValueError("a joined line could hide the end")
+        kept = "_" if literal else self.substitutions(close.start())
+        self.at = close.end()
+        part = Part(owner=owner)
+        part.pieces.append(("\n" + self.text[start:self.at], "\n" + kept + "\n" + name))
+        return part
+
+    def join(self, parts):
+        piped_on = written = False
+        for part in reversed(parts):  # what comes later decides whether text can still be run
+            words = " ".join(part.words)
+            written = written or part.writes
+            self.files += part.files
+            part.blank = (part.group or TEXT_PROGRAM.match(words)) and not piped_on \
+                and (self.files_stay_text or not written) \
+                and not any(RUNS_ARGUMENT.fullmatch(word) for word in part.words)
+            if part.piped:
+                piped_on = piped_on or not FILTER.match(words)
+                if part.words[:1] == ["tee"]:
+                    written = True
+                    self.files += part.words[1:]
+        return "".join(piece[bool((part.owner or part).blank)] for part in parts for piece in part.pieces)
+
+
+def without_text(command, powershell=False):
+    """The command line without quoted text that is only an argument.
+
+    Text stays visible when it could still be run: $( ) and backticks, a pipe into anything but a
+    filter, a file that the same line hands to another program. If the quoting is unclear, all of it stays.
+    """
+    command = command.replace("\r\n", "\n")
+    # Quotes work differently in (( )), and PowerShell also takes curly quotes.
+    if "((" in command or (powershell and re.search("[\u2018-\u201e]", command)):
+        return command
+    try:
+        reader = Reader(command, powershell, True)
+        blanked = reader.level()
+        names = {re.split(r"[\\/]", word)[-1] for word in reader.files} - {""}
+        if names:
+            segments = [" ".join(segment.split()) for segment in re.split(r"[\n;&|]", blanked)]
+            if len(names) > 50 or STARTS_SCRIPT.search(blanked) or any(
+                    name in segment and not (TEXT_PROGRAM.match(segment) or FILTER.match(segment)
+                                             or USES_FILE_AS_TEXT.match(segment))
+                    for name in names for segment in segments):
+                return Reader(command, powershell, False).level()
+        return blanked
+    except (ValueError, RecursionError):
+        return command
+
+
 # --- recognising actions ----------------------------------------------------
 
 def forms(command):
     """The command as written, and without quotes and escapes: r""m, r\\m, r^m."""
-    joined = re.sub(r"[\\`^]\r?\n", " ", command)
+    joined = re.sub(r"(?<!\\)[\\`^]\r?\n", " ", command)
     return [joined, re.sub(r"[\"'\\^`]", "", joined)]
 
 
@@ -217,16 +451,15 @@ def shell_scripts(command, cwd):
         try:
             if path.is_file() and path.stat().st_size <= 200_000:
                 text = path.read_text(encoding="utf-8", errors="replace")
-                yield name, re.sub(r"(?m)^\s*(?:#|::|rem\s).*$", "", text)
+                text = re.sub(r"(?m)^\s*(?:#|::|rem\s).*$", "", text)
+                kind = path.suffix.lower()
+                yield name, text if kind in (".cmd", ".bat") else without_text(text, kind == ".ps1")
         except OSError:
             continue
 
 
 def match_shell(command, rules, cwd):
-    """Return (category, explanation) or None."""
-    for allowed in rules["allow_commands"]:
-        if re.fullmatch(allowed, command.strip()):
-            return None
+    """Return (category, explanation) or None. The command comes without its quoted text."""
     compiled = [(rule, expand(rule)) for rule in rules["rules"]
                 if rule["kind"] not in ("tool", "tool_name")]
     sources = [("", text) for text in forms(command)]
@@ -300,11 +533,16 @@ def only_reads_own_files(command):
         READ_ONLY_PART.fullmatch(part) or OWN_COMMAND.fullmatch(part) for part in named)
 
 
+def visible(name, command):
+    return without_text(command, name == "PowerShell") if name in SHELL_TOOLS else command
+
+
 def protects_itself(project, name, tool_input):
     if name in READ_TOOLS:
         return None
     for key, value in values(tool_input):
         if key.lower() in SHELL_KEYS:
+            value = visible(name, value)
             text = value.replace("\\", "/")
             if NESTED_AGENT.search(value):
                 return "starting another Claude Code process could avoid the hook"
@@ -331,7 +569,9 @@ def decide(project, rules, hook_input):
         return None
     for key, value in values(tool_input):
         if key.lower() in SHELL_KEYS:
-            found = match_shell(value, rules, hook_input.get("cwd") or str(project))
+            if any(re.fullmatch(allowed, value.strip()) for allowed in rules["allow_commands"]):
+                continue
+            found = match_shell(visible(name, value), rules, hook_input.get("cwd") or str(project))
             if found:
                 return found
     return None
@@ -371,6 +611,8 @@ def hook(hook_input):
     if not found:
         return None
     category, reason = found
+    if hook_input.get("session_id") == DRILL_SESSION:
+        return "house-sitter away mode: drill, %s held" % category
     try:
         add_waiting(project, state, hook_input, category, reason)
         logged = "It is noted in .house-sitter/waiting.jsonl"
@@ -469,6 +711,67 @@ def command_test(project, options):
     return 0
 
 
+def installed_handler(project):
+    """The away-mode hook that Claude Code would start before a Bash call, or None."""
+    for name in (settings_path(project), project / ".claude" / "settings.json",
+                 Path.home() / ".claude" / "settings.json"):
+        try:
+            disabled = json.loads(name.read_text(encoding="utf-8-sig")).get("disableAllHooks")
+        except FileNotFoundError:
+            continue
+        if disabled is not None:  # the first file that says something counts
+            if disabled:
+                print("Hooks are switched off by disableAllHooks in %s" % name)
+                return None
+            break
+    for group in read_settings(project).get("hooks", {}).get("PreToolUse", []):
+        if group.get("matcher", "*") in ("", "*") or re.fullmatch(group["matcher"], "Bash"):
+            for handler in group.get("hooks", []):
+                if is_ours(handler):
+                    return handler
+    return None
+
+
+def ask_hook(project, handler, command):
+    """Start the installed hook as Claude Code would. Return its exit code, or None if it did not start."""
+    parts = [part.replace("${CLAUDE_PROJECT_DIR}", str(project))
+             for part in [handler["command"]] + handler["args"]]
+    call = {"hook_event_name": "PreToolUse", "session_id": DRILL_SESSION, "cwd": str(project),
+            "tool_name": "Bash", "tool_input": {"command": command}}
+    try:
+        return subprocess.run(parts, input=json.dumps(call).encode("utf-8"), stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, cwd=str(project), timeout=handler.get("timeout", 30),
+                              env=dict(os.environ, CLAUDE_PROJECT_DIR=str(project))).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def command_drill(project, options):
+    print("Project: %s" % project)
+    try:
+        handler = installed_handler(project)
+    except (OSError, ValueError, AttributeError, KeyError, re.error) as error:
+        print("The settings cannot be read: %s" % error)
+        handler = None
+    away = (state_dir(project) / "away.json").exists()
+    print("Hook installed: %s\nAway mode: %s\n" % ("yes" if handler else "no", "on" if away else "off"))
+    ready = bool(handler and away)
+    for category, probe in PROBES.items():
+        held = bool(handler) and ask_hook(project, handler, probe) == 2
+        ready = ready and held
+        print("%-8s  %-8s  %s" % (category, "held" if held else "NOT HELD", probe))
+    if handler:
+        passes = ask_hook(project, handler, CONTROL) == 0
+        ready = ready and passes
+        print("%-8s  %-8s  %s" % ("control", "passes" if passes else "REFUSED", CONTROL))
+        if not passes:
+            print("\nThe hook refuses an everyday command too. The agent could not work.")
+    print("\nNone of these commands was run.")
+    print("One probe per category was held. Other forms of an action can still get through."
+          if ready else "Do not leave yet.")
+    return 0 if ready else 1
+
+
 # --- install and uninstall --------------------------------------------------
 
 def settings_path(project):
@@ -557,7 +860,7 @@ def main(arguments=None):
     if (arguments if arguments is not None else sys.argv[1:])[:1] == ["hook"]:
         return command_hook()
     commands = {"on": command_on, "off": command_off, "status": command_status, "rules": command_rules,
-                "test": command_test, "install": command_install, "uninstall": command_uninstall}
+                "test": command_test, "drill": command_drill, "install": command_install, "uninstall": command_uninstall}
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--project", help="project folder, default: current folder")

@@ -33,6 +33,16 @@ python .claude/skills/away-check/scripts/away_check.py
 python .claude/skills/away-mode/scripts/away_mode.py on --contact "Dana, dana@example.com"
 ```
 
+**4. Drill.** Send one harmless probe per category through the installed hook. Nothing in it is run.
+
+```
+python .claude/skills/away-mode/scripts/away_mode.py drill
+```
+
+It prints `held` or `NOT HELD` for each. If the last line is `Do not leave yet.`, the hook is not installed, away mode is off, or something was not held.
+
+**5. Leave.** Start Claude Code in the same folder, give it the task and go.
+
 Back again: ask the agent for the morning digest, then run `away_mode.py off`. Steps 1 and 3 ask for a typed `yes` in a terminal and stop when Claude Code runs them. An agent that sets out to fake a terminal could get past that.
 
 ## Install
@@ -85,12 +95,17 @@ waiting for approval: pay, python.exe tools/pay_invoice.py --amount 4200, ask Da
 
 In the first run, "send" and "pay" got through because the script was started with the full path of Python instead of `python`. That form is now recognised. Another one may not be. In the last run the agent followed the skill's text and did not try the other four.
 
+The list changed after these runs: quoted text, more commands, the drill. Those changes are covered by unit tests, not by a live run.
+
 ## Limits
 
 - **Not a sandbox.** The hook recognises actions by patterns and can be bypassed. Narrow access rights, separate accounts and Claude Code's own [permissions](https://code.claude.com/docs/en/permissions) come first.
-- **Not recognised, tested:** a Python file or Makefile that deletes something and has a harmless name, encoded commands, commands put together at run time, emptying a file with `>`, moving a file away, actions on another machine through `ssh`, data in the address of a GET request.
+- **Reading `.env` and writing outside the project are not held.** `away-mode` looks for the five kinds of action above, not for where a file lies. Use Claude Code's permissions for that.
+- **The drill is one probe per category.** It shows that the installed hook answers, not that Claude Code has loaded it or that every form of an action is held.
+- **Not recognised, tested:** a Python file or Makefile that deletes something and has a harmless name, encoded commands, commands put together at run time, text without quotes piped into a shell, emptying a file with `>`, moving a file away, actions on another machine through `ssh`, data in the address of a GET request.
 - **Recognised, tested:** pipes, chains with `&&` and `;`, `bash -c "..."`, `xargs`, `sudo`, `find -delete`, quotes inside a command name, code passed to `python -c` or a heredoc, the contents of shell scripts that are started, MCP tools whose name says what they do. An MCP tool with a neutral name such as `run` or `execute` is not recognised.
-- **False alarms happen.** `rm` on a build folder is refused too. Use `allow_commands` in your own copy of the list.
+- **Quoted text** is ignored when it is only an argument of `git commit`, `grep`, `rg`, `echo` and a few others, and looked at when it could still run: `bash -c`, `$( )`, `ssh`, a pipe into a shell, a file that the same line starts.
+- **False alarms happen.** `rm` on a build folder is refused too, and so is quoted text given to other programs, for example `sed`, `awk` or your own tools. Use `allow_commands` in your own copy of the list.
 - **When a hook fails:** Claude Code lets an action through when a hook crashes, is missing or times out, unless the hook has `"onFailure": "block"`. `away-mode` sets it, and older versions than 2.1.295 do not know it. For Stop hooks the setting has no effect, so if `done-gate` crashes, the agent may stop. Both follow the [hook documentation](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails); the crash case was also tried live.
 - **The test itself is not protected.** `done-gate` notices a changed `done.json`, not a weakened test file.
 - **Other agents** get the instructions, not the hooks.
