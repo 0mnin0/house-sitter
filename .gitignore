@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+.house-sitter/
+.claude/settings.local.json
