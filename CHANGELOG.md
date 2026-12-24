@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (not released yet)
+## 1.0.0 (2026-12-24)
 
 - `done-gate`: agreed check with a Stop hook, limit on refused stops, detection of a changed check
 - `away-check`: read-only report on permissions, MCP servers and hooks, optional proposal in a separate file
