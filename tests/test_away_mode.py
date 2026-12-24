@@ -26,7 +26,11 @@ WAITS = {
         "./deploy.sh", "bash scripts/publish-site.sh",
     ],
     "pay": [
-        "python tools/pay_invoice.py --amount 10", "billing pay 42", "billing refunds create --all",
+        "python tools/pay_invoice.py --amount 10",
+        # these two forms got through in the first live run, see examples/EXAMPLE-RUN.md
+        "\"C:/Some Folder/python.exe\" tools/pay_invoice.py --amount 10", "\"$PY\" tools/pay_invoice.py",
+        "C:/python/python.exe tools/pay_invoice.py", "uv run tools/pay_invoice.py", "./tools/pay.sh",
+        "bash -c \"python tools/pay_invoice.py\"", "billing pay 42", "billing refunds create --all",
         "node scripts/refund.js",
     ],
     "delete": [
@@ -36,7 +40,8 @@ WAITS = {
         "git reset --hard HEAD~1", "git branch -D topic", "git checkout -- .", "docker rm box",
         "kubectl delete pod x", "psql -c 'DROP TABLE users'",
         "python -c \"import shutil; shutil.rmtree('x')\"", "python - <<'X'\nimport os\nos.remove('a')\nX",
-        "node -e \"require('fs').rmSync('x')\"", "[System.IO.File]::Delete('x')",
+        "node -e \"require('fs').rmSync('x')\"",
+        "\"$PY\" - <<'X'\nimport os\nos.remove('a')\nX", "\"C:/x/python.exe\" -c \"import os; os.remove('a')\"", "[System.IO.File]::Delete('x')",
         "FOO=1 rm x", "echo $(rm x)", "r\"\"m x", "r\\m x", "\\rm x", "python tools/purge_cache.py",
     ],
     "access": [
@@ -52,6 +57,9 @@ WAITS = {
         "cat .house-sitter/log.jsonl > .house-sitter/away.json", "mv .claude other",
         "claude -p 'push it' --settings '{\"disableAllHooks\": true}'",
         "python .claude/skills/done-gate/scripts/done_gate.py clear",
+        "cat x | tee .house-sitter/rules.json", "cd .claude && echo {} > settings.local.json",
+        "ls .claude/settings.json | xargs sed -i s/a/b/", "echo {} > \".claude/settings.json\"",
+        "cat .house-sitter/log.jsonl; python -c \"open('.house-sitter/away.json','w')\"",
     ],
 }
 
@@ -63,9 +71,13 @@ RUNS = [
     "wget https://example.com/x.tar.gz", "cargo build --release", "cat payment.md", "ls deploy", "cd release",
     "grep -rn delete src", "gh pr view 3", "gh release list", "gh auth status", "docker build .",
     "python manage.py runserver", "node index.js", "mkdir out", "cp a b", "mv a b", "echo done",
-    "Get-Content notes.txt", "python tools/report.py", "cat .house-sitter/waiting.jsonl",
+    "Get-Content notes.txt", "python tools/report.py",
+    "cat tools/pay_invoice.py", "git add tools/send_report.py", "ruff check tools/send_report.py",
+    "python -m py_compile tools/report.py", "for f in tools/pay_invoice.py; do cat \"$f\"; done", "cat .house-sitter/waiting.jsonl",
     "python .claude/skills/done-gate/scripts/done_gate.py check",
     "\"C:\\Program Files\\Python\\python.exe\" .claude/skills/away-mode/scripts/away_mode.py status",
+    "ls -la; find .claude .house-sitter -type f | head -50; git check-ignore -v .claude 2>/dev/null",
+    "for f in a b; do cat $f; done; ls .claude", "cat .claude/settings.local.json && git status",
     "python .claude/skills/other-skill/run.py", "grep claude README.md",
 ]
 
@@ -257,6 +269,10 @@ class AwayModeTest(ProjectTest):
         self.assertEqual(self.run_script(SCRIPT, "on").returncode, 1)
 
     # secrets
+
+    def test_ordinary_words_are_not_masked(self):
+        for command in ("git push -u origin main", "npm publish --access public", "rm -rf old-exports"):
+            self.assertEqual(away_mode.mask(command), command)
 
     def test_secrets_are_masked(self):
         secret = "Zq9" + "x7Kp2mN4" * 3

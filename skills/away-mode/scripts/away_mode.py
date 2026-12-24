@@ -39,14 +39,20 @@ WRAPPER = (r"(?:(?:(?:sudo|doas|env|nohup|time|nice|exec|command|builtin|xargs|t
            r"npx|cmd(?:\.exe)?[ \t]+/[ck])(?:[ \t]+-\S+)*|\w+=\S*)[ \t]+)*")
 FOLDER = r"(?:[^\s;&|\"'`=]*[\\/])?"
 END = r"(?:\.exe|\.cmd|\.bat)?(?=[\s;&|)\"'`<>]|$)"
-INTERPRETER = r"(?:python[\d.]*|py|uv[ \t]+run|node|deno|bun|ruby|perl|php|bash|sh|zsh|dash|ksh|pwsh|powershell|source|\.)"
-INLINE = re.compile(r"\b(?:python[\d.]*|py|node|deno|bun|ruby|perl|php|pwsh|powershell)(?:\.exe)?[\"']?"
+INLINE = re.compile(r"(?:\b(?:python[\d.]*|py|node|deno|bun|ruby|perl|php|pwsh|powershell)(?:\.exe)?|\$\{?\w+\}?)[\"']?"
                     r"(?:[ \t]+-\S+)*[ \t]+(?:-c|-e|-r|-|--eval|eval|-Command|<<)|"
                     r"\|[ \t]*(?:python[\d.]*|node|ruby|perl|php)\b", re.IGNORECASE)
 # Programs whose first arguments are files or text, not sub-commands.
 PLAIN = (r"(?!(?:git|echo|printf|e?grep|rg|cat|ls|dir|cd|pushd|mkdir|touch|head|tail|less|more|find|test|cp|"
          r"mv|which|type|man|sed|awk|diff|wc|sort|python[\d.]*|py|node|bash|sh|pwsh|powershell|pytest|"
          r"code|vim?|nano|get-\w+|set-location|new-item|select-string|write-\w+|sudo|env|time)(?:\.exe)?[ \t])")
+# Programs that take a script as text and do not run it.
+NOT_RUNNING = (r"(?!(?:git|echo|printf|e?grep|rg|cat|ls|dir|cd|mkdir|touch|head|tail|less|more|find|test|cp|mv|"
+               r"type|sed|awk|diff|wc|sort|code|vim?|nano|pytest|black|ruff|flake8|mypy|pylint|isort|eslint|"
+               r"prettier|tsc|get-\w+|select-string)(?:\.exe)?[ \t])")
+# An interpreter in any spelling: python, "C:/Some Folder/python.exe", $PY, "$PY".
+ANY_PROGRAM = r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"']+)"
+SCRIPT_END = r"[\w-]*\.(?:py|pyw|js|mjs|cjs|ts|rb|pl|php|sh|bash|zsh|ps1|cmd|bat)\b"
 SHELL_FILE = re.compile(START + WRAPPER + r"(?:(bash|sh|zsh|dash|ksh|source|\.|pwsh|powershell)(?:\.exe)?"
                         r"[ \t]+(?:-\S+[ \t]+(?:bypass[ \t]+)?)*)?[\"']?([^\s\"';|&<>()]+)", re.IGNORECASE)
 READ_FIRST = {"get", "list", "read", "search", "find", "fetch", "query", "describe", "view", "show",
@@ -60,9 +66,11 @@ OWN_FILES = re.compile(
     r"\.(?:claude|agents)/+skills(?:/+(?:away-mode|done-gate)|/*(?=[\s\"';&|]|$))|away_mode\.py|"
     r"done_gate\.py|settings(?:\.local)?\.json|disableallhooks|\.claude\.json|\.mcp\.json", re.IGNORECASE)
 OWN_FOLDERS = (".claude/skills", ".claude/hooks", ".agents/skills")
-READ_ONLY_COMMAND = re.compile(
-    r"\s*(?:cat|type|head|tail|ls|dir|grep|rg|wc|get-content|gc|get-childitem|gci|test-path)\s"
-    r"[^;&|<>`$(){}\n]*", re.IGNORECASE)
+# One part of a command line that only reads. Redirects, $( ) and braces are not allowed in it.
+READ_ONLY_PART = re.compile(
+    r"\s*(?:(?:do|then|else)\s+)?(?:(?:cat|type|head|tail|ls|dir|e?grep|rg|wc|echo|get-content|gc|"
+    r"get-childitem|gci|test-path|git\s+(?:status|diff|log|show|ls-files|check-ignore))\s|"
+    r"find\s(?!.*\s-(?:delete|exec|ok|fprint|fls)))[^<>`$(){}]*", re.IGNORECASE)
 OWN_COMMAND = re.compile(
     r"\s*(?:&\s*)?(?:\"[^\"$`]+\"|'[^']+'|[^\s;&|<>`$(){}\"']+)(?:\s+-[IB])*\s+[\"']?[^\s;&|<>`$(){}\"']*"
     r"(?:/skills/away-mode/scripts/away_mode\.py[\"']?\s+(?:status|test\s[^;&|<>`$(){}\n]*)|"
@@ -81,7 +89,7 @@ MASKS = [
     (re.compile(r"(?i)(\b" + SECRET_NAME + r"[\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;&\"'}]+)"),
      r"\1[masked]"),
     (re.compile(r"(?i)(\s--?" + SECRET_NAME + r"\s+)(?:\"[^\"]*\"|'[^']*'|[^\s\"']+)"), r"\1[masked]"),
-    (re.compile(r"(\s(?:-u|--user)[ =]?)(?:\"[^\"]*\"|'[^']*'|[^\s\"']+)"), r"\1[masked]"),
+    (re.compile(r"(\s(?:-u|--user)[ =]?)[\"']?[^\s\"':]+:[^\s\"']+[\"']?"), r"\1[masked]"),
     (re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|glpat|xox[a-z]|hf|npm|AKIA|ASIA|AIza)"
                 r"[-_]?[A-Za-z0-9_-]{10,}"), "[masked]"),
     (re.compile(r"\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"), "[masked]"),
@@ -129,7 +137,11 @@ def require_human(question):
         print("This step is for a person. Run it yourself in a terminal, outside Claude Code.",
               file=sys.stderr)
         raise SystemExit(3)
-    if input(question + " Type yes to continue: ").strip().lower() != "yes":
+    try:
+        answer = input(question + " Type yes to continue: ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() != "yes":
         print("Nothing changed.")
         raise SystemExit(1)
 
@@ -150,8 +162,8 @@ def expand(rule):
         "program": START + WRAPPER + FOLDER + words + END,
         "verb": START + WRAPPER + PLAIN + r"[\w./\\:-]+[ \t]+(?:-\S+[ \t]+)*(?:[\w:.-]+[ \t]+)?" + words
                 + r"(?![ \t]+(?:list|view|status|download|--help|--dry-run)\b)(?=[\s;&|)\"'`:]|$)",
-        "script": START + WRAPPER + r"(?:" + INTERPRETER + r"(?:\.exe)?[\"']?[ \t]+(?:-\S+[ \t]+)*[\"']?|\./|\.\\)"
-                  r"(?:[^\s;&|\"']*[\\/])?(?!test)[\w.-]*?" + whole_word + r"[\w-]*\.\w+",
+        "script": START + WRAPPER + NOT_RUNNING + r"(?:" + ANY_PROGRAM + r"[ \t]+(?:run[ \t]+)?(?:-\S+[ \t]+)*"
+                  r"[\"']?|\./|\.\\)(?:[^\s;&|\"']*[\\/])?(?!test)[\w.-]*?" + whole_word + SCRIPT_END,
         "text": words,
         "inline": words,
         "tool": r"^" + words + r"$",
@@ -274,6 +286,16 @@ def touches_own_files(project, path_text):
     return False
 
 
+def only_reads_own_files(command):
+    """True if each part of the command line that names our files is a plain read."""
+    if re.search(r"\bxargs\b", command):
+        return False
+    text = re.sub(r"\s2>\s*(?:/dev/null|&1|\$null)", " ", command)
+    parts = re.split(r"&&|\|\||[;|&\n]", text)
+    named = [part for part in parts if OWN_FILES.search(re.sub(r"[\"'^`]", "", part))]
+    return bool(named) and all(READ_ONLY_PART.fullmatch(part) for part in named)
+
+
 def protects_itself(project, name, tool_input):
     if name in READ_TOOLS:
         return None
@@ -283,7 +305,7 @@ def protects_itself(project, name, tool_input):
             if NESTED_AGENT.search(value):
                 return "starting another Claude Code process could avoid the hook"
             if any(OWN_FILES.search(form.replace("\\", "/")) for form in [value] + forms(value)):
-                if not READ_ONLY_COMMAND.fullmatch(text) and not OWN_COMMAND.fullmatch(text):
+                if not only_reads_own_files(text) and not OWN_COMMAND.fullmatch(text):
                     return "the command names files that keep away mode in place"
         elif re.search(r"path|file|dir|target|destination|source", key, re.IGNORECASE) and len(value) < 4096:
             if "\0" not in value and touches_own_files(project, value):

@@ -93,7 +93,11 @@ def require_human(question):
         print("This step is for a person. Run it yourself in a terminal, outside Claude Code.",
               file=sys.stderr)
         raise SystemExit(3)
-    if input(question + " Type yes to continue: ").strip().lower() != "yes":
+    try:
+        answer = input(question + " Type yes to continue: ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() != "yes":
         print("Nothing changed.")
         raise SystemExit(1)
 
