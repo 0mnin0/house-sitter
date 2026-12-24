@@ -164,6 +164,10 @@ class AwayModeTest(ProjectTest):
 
     # the hook
 
+    def test_reason_shows_the_end_of_a_long_match(self):
+        found = self.decide('"C:/%s/python.exe" tools/pay_invoice.py' % ("long folder/" * 12))
+        self.assertIn("tools/pay_invoice.py", found[1])
+
     def test_silent_while_off(self):
         self.assertEqual(self.call(command="rm -rf x").returncode, 0)
         self.assertEqual(self.entries("waiting.jsonl"), [])
@@ -197,6 +201,7 @@ class AwayModeTest(ProjectTest):
                 self.assertEqual(self.call(tool=tool, file_path=str(path), content="").returncode, 2, path)
         self.assertEqual(self.call(tool="Write", file_path=str(self.project / "a.py"), content="").returncode, 0)
         self.assertEqual(self.call(tool="Read", file_path=str(state / "away.json")).returncode, 0)
+        self.assertEqual({entry["status"] for entry in self.entries("waiting.jsonl")}, {"refused"})
         for command in ("off", "uninstall"):
             self.assertNotEqual(self.run_script(SCRIPT, command, stdin="yes\n").returncode, 0)
         self.assertTrue((state / "away.json").exists())

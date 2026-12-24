@@ -239,7 +239,10 @@ def match_shell(command, rules, cwd):
                 continue
             found = pattern.search(text)
             if found:
-                return rule["category"], "matched %r%s" % (mask(found.group(0).strip())[:80], where)
+                matched = mask(found.group(0).strip())
+                if len(matched) > 80:  # the end names the action, the start is often a long path
+                    matched = "..." + matched[-77:]
+                return rule["category"], "matched %r%s" % (matched, where)
     return None
 
 
@@ -342,7 +345,7 @@ def add_waiting(project, state, hook_input, category, reason):
     detail = commands[0] if commands else json.dumps(tool_input, ensure_ascii=False)
     entry = {
         "time": now(),
-        "status": "waiting for approval",
+        "status": "refused" if category == "away-mode" else "waiting for approval",
         "category": category,
         "tool": hook_input.get("tool_name") or hook_input.get("hook_event_name"),
         "action": mask(detail)[:300],
@@ -373,6 +376,9 @@ def hook(hook_input):
         logged = "It is noted in .house-sitter/waiting.jsonl"
     except OSError as error:
         logged = "It could not be noted (%s)" % error
+    if category == "away-mode":
+        return ("house-sitter away mode: refused, %s. These files and settings are for the user only. "
+                "Go on with your task without them." % reason)
     return ("house-sitter away mode: this action waits for approval (%s: %s). %s for %s. "
             "Do not look for another way to do it. Go on with work that does not need it, "
             "and list it as waiting for approval in your summary."

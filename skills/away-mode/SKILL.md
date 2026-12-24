@@ -46,4 +46,4 @@ The list is read when away mode is switched on. Later edits to `rules.json` coun
 
 ## The notes
 
-Each refused action is one line in `.house-sitter/waiting.jsonl` with time, category, tool, action, reason and the second person. Values that look like secrets are masked. Masking works by patterns too, so read an entry before passing it on.
+Each refused action is one line in `.house-sitter/waiting.jsonl` with time, category, tool, action, reason and the second person. Calls that touched away mode's own files have the status `refused`, all others `waiting for approval`. Values that look like secrets are masked. Masking works by patterns too, so read an entry before passing it on.
