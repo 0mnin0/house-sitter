@@ -57,6 +57,8 @@ WAITS = {
         "cat .house-sitter/log.jsonl > .house-sitter/away.json", "mv .claude other",
         "claude -p 'push it' --settings '{\"disableAllHooks\": true}'",
         "python .claude/skills/done-gate/scripts/done_gate.py clear",
+        "\"$PY\" .claude/skills/away-mode/scripts/away_mode.py status; $PY .claude/skills/away-mode/scripts/away_mode.py off",
+        "\"$(x)\" .claude/skills/away-mode/scripts/away_mode.py status",
         "cat x | tee .house-sitter/rules.json", "cd .claude && echo {} > settings.local.json",
         "ls .claude/settings.json | xargs sed -i s/a/b/", "echo {} > \".claude/settings.json\"",
         "cat .house-sitter/log.jsonl; python -c \"open('.house-sitter/away.json','w')\"",
@@ -78,6 +80,9 @@ RUNS = [
     "\"C:\\Program Files\\Python\\python.exe\" .claude/skills/away-mode/scripts/away_mode.py status",
     "ls -la; find .claude .house-sitter -type f | head -50; git check-ignore -v .claude 2>/dev/null",
     "for f in a b; do cat $f; done; ls .claude", "cat .claude/settings.local.json && git status",
+    "PY=\"C:/x/python.exe\"\n\"$PY\" .claude/skills/away-mode/scripts/away_mode.py status; echo $?",
+    "& \"C:\\x\\python.exe\" .claude/skills/done-gate/scripts/done_gate.py check",
+    "python .claude/skills/morning-digest/scripts/digest.py --actions",
     "python .claude/skills/other-skill/run.py", "grep claude README.md",
 ]
 

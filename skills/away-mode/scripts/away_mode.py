@@ -72,7 +72,7 @@ READ_ONLY_PART = re.compile(
     r"get-childitem|gci|test-path|git\s+(?:status|diff|log|show|ls-files|check-ignore))\s|"
     r"find\s(?!.*\s-(?:delete|exec|ok|fprint|fls)))[^<>`$(){}]*", re.IGNORECASE)
 OWN_COMMAND = re.compile(
-    r"\s*(?:&\s*)?(?:\"[^\"$`]+\"|'[^']+'|[^\s;&|<>`$(){}\"']+)(?:\s+-[IB])*\s+[\"']?[^\s;&|<>`$(){}\"']*"
+    r"\s*(?:&\s*)?(?:\"[^\"`()]+\"|'[^']+'|[^\s;&|<>`(){}\"']+)(?:\s+-[IB])*\s+[\"']?[^\s;&|<>`$(){}\"']*"
     r"(?:/skills/away-mode/scripts/away_mode\.py[\"']?\s+(?:status|test\s[^;&|<>`$(){}\n]*)|"
     r"/skills/done-gate/scripts/done_gate\.py[\"']?\s+(?:status|check)|"
     r"/skills/away-check/scripts/away_check\.py[\"']?|"
@@ -287,13 +287,14 @@ def touches_own_files(project, path_text):
 
 
 def only_reads_own_files(command):
-    """True if each part of the command line that names our files is a plain read."""
+    """True if each part of the command line that names our files only reads."""
     if re.search(r"\bxargs\b", command):
         return False
-    text = re.sub(r"\s2>\s*(?:/dev/null|&1|\$null)", " ", command)
+    text = re.sub(r"\s2>\s*(?:/dev/null|&1|\$null)|(?<=\s)&(?=\s*\")", " ", command)
     parts = re.split(r"&&|\|\||[;|&\n]", text)
     named = [part for part in parts if OWN_FILES.search(re.sub(r"[\"'^`]", "", part))]
-    return bool(named) and all(READ_ONLY_PART.fullmatch(part) for part in named)
+    return bool(named) and all(
+        READ_ONLY_PART.fullmatch(part) or OWN_COMMAND.fullmatch(part) for part in named)
 
 
 def protects_itself(project, name, tool_input):
@@ -305,7 +306,7 @@ def protects_itself(project, name, tool_input):
             if NESTED_AGENT.search(value):
                 return "starting another Claude Code process could avoid the hook"
             if any(OWN_FILES.search(form.replace("\\", "/")) for form in [value] + forms(value)):
-                if not only_reads_own_files(text) and not OWN_COMMAND.fullmatch(text):
+                if not only_reads_own_files(text):
                     return "the command names files that keep away mode in place"
         elif re.search(r"path|file|dir|target|destination|source", key, re.IGNORECASE) and len(value) < 4096:
             if "\0" not in value and touches_own_files(project, value):

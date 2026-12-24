@@ -1,10 +1,12 @@
 """Checks on the repository itself, and on the steps that need a person."""
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 import unittest
+import zipfile
 
 from support import ROOT, SKILLS, ProjectTest, load
 
@@ -24,6 +26,15 @@ class RepoTest(unittest.TestCase):
             self.assertLessEqual(len(fields["description"]), 1024)
             self.assertNotIn(": ", fields["description"], "would break the YAML header")
             self.assertLessEqual(len(fields["compatibility"]), 500)
+
+    def test_zip_files_match_the_skills(self):
+        spec = importlib.util.spec_from_file_location("build", ROOT / "dist" / "build.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        for skill in build.SKILLS:
+            with zipfile.ZipFile(ROOT / "dist" / (skill + ".zip")) as archive:
+                packed = {name: archive.read(name) for name in archive.namelist()}
+            self.assertEqual(packed, build.files(skill), "run: python dist/build.py")
 
     def test_wording(self):
         banned = re.compile(r"\bguarantee[ds]?\b|\bfr" + r"ee\b", re.IGNORECASE)
